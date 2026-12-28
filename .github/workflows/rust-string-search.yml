@@ -1,0 +1,62 @@
+name: Rust String Search
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'rust_string_search/**'
+      - '.github/workflows/rust-string-search.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'rust_string_search/**'
+      - '.github/workflows/rust-string-search.yml'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: rust_string_search
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo bench --locked --bench search -- --test
+      - run: cargo doc --locked --no-deps
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+      - run: |
+          cmp LICENSE ../LICENSE
+          cargo package --locked --list | grep -Fx LICENSE
+  minimum-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - run: cargo test --locked
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: cargo llvm-cov --locked --summary-only --fail-under-lines 95
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@cargo-fuzz
+      - run: cargo fuzz run fuzz_equivalence -- -max_total_time=30 -max_len=512

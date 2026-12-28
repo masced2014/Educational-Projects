@@ -3,6 +3,22 @@
 
 version: 2
 updates:
+  - package-ecosystem: "cargo"
+    directory: "/rust_string_search"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "rust"
+
+  - package-ecosystem: "cargo"
+    directory: "/rust_string_search/fuzz"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "rust"
+
   # Rust / Cargo – rust_file_encrypt project
   - package-ecosystem: "cargo"
     directory: "/rust_file_encrypt"

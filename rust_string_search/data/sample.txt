@@ -1,0 +1,4 @@
+The quick brown fox jumps over the lazy dog.
+The fox sees another fox; the foxes are nearby.
+Banana contains overlapping ana matches.
+Rust makes systems programming approachable.

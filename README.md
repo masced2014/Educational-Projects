@@ -20,6 +20,9 @@ Each subfolder contains an individual learning project with an own description o
   - Project documentation: [rust_file_encrypt/README.md](rust_file_encrypt/README.md)
   - Coverage notes: [rust_file_encrypt/COVERAGE.md](rust_file_encrypt/COVERAGE.md)
   - Supply chain security: SBOM generated with Syft and scanned with Grype on every PR that touches `rust_file_encrypt` — see the [SBOM section](rust_file_encrypt/README.md#supply-chain-security-sbom)
+- **rust_string_search**: Rust library and CLI for learning and comparing string-search algorithms, including Boyer–Moore, KMP, and Aho–Corasick.
+  - Usage and algorithm comparison: [rust_string_search/README.md](rust_string_search/README.md)
+  - Architecture: [rust_string_search/docs/architecture.md](rust_string_search/docs/architecture.md)
 
 ## 🧠 Learning Philosophy
 

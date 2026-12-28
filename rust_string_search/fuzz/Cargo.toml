@@ -1,0 +1,22 @@
+[package]
+name = "rust-string-search-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+string_search = { package = "rust-string-search", path = ".." }
+
+[[bin]]
+name = "fuzz_equivalence"
+path = "fuzz_targets/fuzz_equivalence.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
