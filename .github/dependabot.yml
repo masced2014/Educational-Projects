@@ -35,6 +35,11 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    ignore:
+      # Numeric rust-toolchain refs select the deliberately tested minimum Rust version.
+      - dependency-name: "dtolnay/rust-toolchain"
+        versions:
+          - "> 1.85.0"
     labels:
       - "dependencies"
       - "github-actions"
