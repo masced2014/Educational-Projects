@@ -6,6 +6,221 @@ fn command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_rust-string-search"))
 }
 
+fn pdf_fixture(pages: &[&str]) -> Vec<u8> {
+    let kids = (0..pages.len())
+        .map(|index| format!("{} 0 R", 4 + index * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Count {} /Kids [{kids}] >>", pages.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_string(),
+    ];
+    for (index, content) in pages.iter().enumerate() {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            5 + index * 2
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ));
+    }
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        write!(pdf, "{} 0 obj\n{object}\nendobj\n", index + 1).unwrap();
+    }
+    let xref = pdf.len();
+    write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        pdf,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    )
+    .unwrap();
+    pdf
+}
+
+#[test]
+fn pdf_search_reports_extracted_offsets_pages_and_existing_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("document.PDF");
+    let pdf = pdf_fixture(&[
+        r"BT /F1 12 Tf 72 720 Td (Alpha caf\351) Tj ET",
+        "",
+        "BT /F1 12 Tf 72 720 Td (Beta alpha) Tj ET",
+    ]);
+    fs::write(&file, &pdf).unwrap();
+    let out = command()
+        .args(["search", "alpha", "-f"])
+        .arg(&file)
+        .args(["-i", "-w", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let records: Vec<serde_json::Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["page"], 1);
+    assert_eq!(records[1]["page"], 3);
+    assert_eq!(records[0]["start_byte"], 0);
+    assert!(records[0]["context"].as_str().unwrap().contains("café"));
+
+    let out = command()
+        .args(["search", "Beta", "Alpha", "-f"])
+        .arg(&file)
+        .args(["--algorithm", "kmp", "--limit", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .starts_with("page 3 ")
+    );
+
+    let out = command()
+        .args(["search", "\n\u{c}\n", "-f"])
+        .arg(&file)
+        .args(["--json", "--context", "0"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pages: Vec<u64> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["page"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(pages, [1, 2]);
+
+    let cross_page = "café\n\n\n\u{c}\n\n\u{c}\nBeta";
+    let out = command()
+        .args(["search", cross_page, "-f"])
+        .arg(&file)
+        .args(["--json", "--context", "0"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let record: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(record["page"], 1);
+    assert_eq!(record["context"], cross_page);
+    assert_eq!(
+        record["end_byte"].as_u64().unwrap() - record["start_byte"].as_u64().unwrap(),
+        cross_page.len() as u64
+    );
+
+    for subcommand in ["info", "benchmark"] {
+        let out = command()
+            .args([subcommand, "Alpha", "-f"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{subcommand}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let mut child = command()
+        .args([
+            "search",
+            "Alpha",
+            "-f",
+            "-",
+            "--input-format",
+            "pdf",
+            "--count",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&pdf).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"1\n");
+}
+
+#[test]
+fn pdf_input_errors_streaming_and_explicit_text_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("invalid.pdf");
+    fs::write(&file, "Alpha").unwrap();
+    let out = command()
+        .args(["search", "Alpha", "-f"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("extracting PDF"));
+    let out = command()
+        .args(["search", "Alpha", "-f"])
+        .arg(&file)
+        .arg("--stream")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--stream does not support PDF"));
+    let out = command()
+        .args(["search", "Alpha", "-f"])
+        .arg(&file)
+        .args(["--input-format", "text", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let record: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(record.get("page").is_none());
+    let out = command()
+        .args(["search", "Alpha", "-f"])
+        .arg(&file)
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("install Poppler"));
+
+    fs::write(&file, pdf_fixture(&[""])).unwrap();
+    let out = command()
+        .args(["search", "Alpha", "-f"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no extractable text"));
+}
+
 #[test]
 fn search_json_limit_and_count() {
     let dir = tempfile::tempdir().unwrap();

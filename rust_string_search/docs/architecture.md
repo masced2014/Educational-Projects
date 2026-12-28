@@ -3,7 +3,7 @@
 ## Goals and boundaries
 
 Provide a readable educational comparison of exact string-search algorithms,
-with a reusable byte-search library and a local UTF-8 CLI. Correct, consistent
+with a reusable byte-search library and a local UTF-8/PDF CLI. Correct, consistent
 match sets and clear semantics take priority over maximal throughput. This is
 not a regular-expression engine, an indexed search system, or a full Unicode
 case-folding implementation.
@@ -12,7 +12,10 @@ case-folding implementation.
 CLI: search | benchmark | info
           |
           v
-UTF-8 input + optional lowercase / word-boundary preparation
+UTF-8 input or pdftotext PDF extraction
+          |
+          v
+optional lowercase / word-boundary preparation
           |
           v
 validated patterns -> select algorithm -> byte-search callback
@@ -36,8 +39,9 @@ validated patterns -> select algorithm -> byte-search callback
   original character boundaries, indexes line starts and optionally Unicode
   word boundaries. The byte library has no dependence on these text semantics.
 - `src/main.rs`: argument parsing, input, formatting, benchmarking, and errors.
-  Its optional streaming path searches bounded byte windows and incrementally
-  validates UTF-8.
+  PDF input uses the external Poppler `pdftotext` process and retains page
+  start offsets in extracted text. Its optional text-only streaming path
+  searches bounded byte windows and incrementally validates UTF-8.
 - `tests/`: differential algorithm, text-semantics and end-to-end CLI tests.
   `benches/` contains Criterion workloads; `fuzz/` contains a differential
   libFuzzer target.
@@ -69,6 +73,12 @@ output density, or guarantee an optimal selection. Benchmark and configure
 explicitly when speed matters.
 
 ## UTF-8, offsets, and ordering
+
+PDF pages are joined with `\n\f\n`; offsets and line/column values refer to
+that extracted string, not to bytes or physical positions in the PDF. A page
+number denotes the page containing the match start; inserted separators belong
+to the preceding page. Page breaks do not prevent cross-page matches. PDF
+layout and text extraction are determined by Poppler; OCR is not included.
 
 Exact CLI search operates on UTF-8 bytes. In ignore-case mode each original
 Unicode scalar is lowercased independently and its start is mapped to the
