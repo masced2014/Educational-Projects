@@ -61,4 +61,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      - run: cargo fuzz run fuzz_equivalence -- -max_total_time=30 -max_len=512
+      - name: Run fuzz target on the Rust host
+        run: |
+          # A prebuilt cargo-fuzz may otherwise default to its own musl target.
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          test -n "$host"
+          cargo fuzz run --target "$host" fuzz_equivalence -- -max_total_time=30 -max_len=512
