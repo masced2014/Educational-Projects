@@ -1,15 +1,16 @@
 # Rust String Search
 
 An educational Rust library and command-line app for exploring literal string
-search in text. Compare textbook algorithms on the same input, inspect an
+search in text and PDFs. Compare textbook algorithms on the same input, inspect an
 automatic choice, and test that implementations agree. See
 [Architecture](docs/architecture.md) for design, trade-offs, and complexity.
 
 ## Requirements and build
 
 - Rust and Cargo 1.85 or newer.
-- Input files and CLI patterns must be UTF-8. Searches are local and do not
-  send text over the network.
+- Text inputs and CLI patterns must be UTF-8. PDF support requires Poppler's
+  `pdftotext` executable on `PATH` (for example, install `poppler-utils` on
+  Debian/Ubuntu). Searches and PDF extraction are local.
 
 From this directory:
 
@@ -27,6 +28,10 @@ Replace it with that path, or put the binary on your `PATH`.
 ```sh
 # Find all literal, case-sensitive occurrences, including overlaps.
 ./target/release/rust-string-search search fox -f data/sample.txt
+
+# Search an extractable PDF, or explicitly identify PDF on standard input.
+./target/release/rust-string-search search example -f document.pdf
+./target/release/rust-string-search search example -f - --input-format pdf < document.pdf
 
 # Choose an implementation; "bm" is an alias for "boyer-moore".
 ./target/release/rust-string-search search ana -f data/sample.txt --algorithm boyer-moore
@@ -56,6 +61,24 @@ Searches may span line breaks. To search for a pattern beginning with `-`, put
 the file option first and use `--` before the pattern, for example
 `search -f data/sample.txt -- -word`.
 
+### PDF input
+
+`search`, `info` and `benchmark` treat file names ending in `.pdf`
+(case-insensitive) as PDFs. Other file names and stdin default to text; use
+`--input-format pdf` or `--input-format text` to override detection. PDFs
+are read into memory and converted to UTF-8 by `pdftotext` before searching.
+`--stream` is not supported with PDF input. Extraction errors, including
+password-protected PDFs that cannot be opened, return a nonzero status.
+
+PDF results include a one-based `page` (also present in JSON), identified by
+the start of the match. Byte offsets, line numbers, columns, and context refer
+to the extracted text, **not** to the PDF file or its visual coordinates. Pages
+are joined in document order with `\n\f\n`; a match starting in that separator
+belongs to the preceding page, and patterns can span pages. Extraction may
+reorder or omit text, insert whitespace, or differ from the visual document.
+Image-only pages require OCR, which is not provided. If the entire document
+has no extractable text, a warning is printed on stderr.
+
 ### Results and text semantics
 
 - Every overlapping occurrence is reported. Duplicate patterns are treated as
@@ -71,7 +94,7 @@ the file option first and use `--` before the pattern, for example
 - Line numbers count `\n`, beginning at 1; columns count Unicode scalar values,
   not bytes, grapheme clusters, or terminal display cells. In CRLF text the
   carriage return is part of the preceding line. Byte offsets refer to the
-  unmodified input, even with `-i`.
+  unmodified text input (or extracted PDF text), even with `-i`.
 - `-i` lowercases each Unicode scalar independently for both pattern and text,
   mapping results back to original character boundaries. It is **not** full
   Unicode case folding, locale-sensitive matching, or Unicode normalization:
@@ -111,6 +134,7 @@ output lists still consume memory proportional to pattern data. Large patterns
 can also make repeated chunk preprocessing expensive.
 
 Without `--stream`, input is read completely into memory, including stdin.
+PDF input additionally requires memory for the PDF and extracted text.
 Normal search borrows that text; line indexes, optional word-boundary indexes,
 column checkpoints, algorithm tables, and lowercase text/offset mappings consume additional memory.
 In particular, `-i` can use much more memory than the source file. Results are

@@ -3,6 +3,8 @@ use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
+use std::process::{Command as ProcessCommand, Stdio};
+use std::thread;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -12,7 +14,7 @@ use string_search::text::{PreparedText, lowercase};
 use string_search::{Algorithm, Match, search, select_algorithm};
 
 #[derive(Parser)]
-#[command(version, about = "Explore string-search algorithms on UTF-8 text")]
+#[command(version, about = "Explore string-search algorithms on text and PDFs")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -33,15 +35,38 @@ struct InputArgs {
     /// One or more non-empty literal UTF-8 patterns.
     #[arg(required = true, num_args = 1..)]
     patterns: Vec<String>,
-    /// UTF-8 file; use - for standard input.
+    /// UTF-8 or PDF file; use - for standard input.
     #[arg(short, long)]
     file: PathBuf,
+    /// Detect .pdf files, or explicitly select text or PDF (stdin defaults to text).
+    #[arg(long, value_enum, default_value = "auto")]
+    input_format: InputFormat,
     /// Apply per-character Unicode lowercase mapping (not full case folding).
     #[arg(short = 'i', long)]
     ignore_case: bool,
     /// Require Unicode word boundaries at both ends of a match.
     #[arg(short = 'w', long)]
     whole_word: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum InputFormat {
+    Auto,
+    Text,
+    Pdf,
+}
+
+impl InputArgs {
+    fn is_pdf(&self) -> bool {
+        match self.input_format {
+            InputFormat::Text => false,
+            InputFormat::Pdf => true,
+            InputFormat::Auto => self
+                .file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")),
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -117,9 +142,25 @@ struct OutputMatch<'a> {
     line: usize,
     column: usize,
     context: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<usize>,
 }
 
-fn read_input(path: &PathBuf) -> Result<String> {
+struct InputText {
+    text: String,
+    page_starts: Option<Vec<usize>>,
+}
+
+impl InputText {
+    fn page_at(&self, offset: usize) -> Option<usize> {
+        self.page_starts
+            .as_ref()
+            .map(|starts| starts.partition_point(|&start| start <= offset))
+    }
+}
+
+fn read_input(input: &InputArgs) -> Result<InputText> {
+    let path = &input.file;
     let mut bytes = Vec::new();
     if path.as_os_str() == "-" {
         io::stdin()
@@ -129,7 +170,67 @@ fn read_input(path: &PathBuf) -> Result<String> {
     } else {
         bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     }
-    String::from_utf8(bytes).with_context(|| format!("{} is not valid UTF-8", path.display()))
+    if !input.is_pdf() {
+        let text = String::from_utf8(bytes)
+            .with_context(|| format!("{} is not valid UTF-8", path.display()))?;
+        return Ok(InputText {
+            text,
+            page_starts: None,
+        });
+    }
+
+    let mut child = ProcessCommand::new("pdftotext")
+        .args(["-enc", "UTF-8", "-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("starting pdftotext (install Poppler utilities for PDF support)")?;
+    let mut stdin = child.stdin.take().context("opening pdftotext stdin")?;
+    let writer = thread::spawn(move || stdin.write_all(&bytes));
+    let result = child.wait_with_output().context("running pdftotext");
+    let written = writer
+        .join()
+        .map_err(|_| anyhow::anyhow!("pdftotext input writer panicked"))?;
+    let result = result?;
+    let diagnostics = String::from_utf8_lossy(&result.stderr);
+    if !result.status.success() {
+        bail!(
+            "extracting PDF {} failed ({}): {}",
+            path.display(),
+            result.status,
+            diagnostics.trim()
+        );
+    }
+    written.context("writing PDF to pdftotext")?;
+    if !diagnostics.trim().is_empty() {
+        eprintln!("pdftotext: {}", diagnostics.trim());
+    }
+    let extracted = String::from_utf8(result.stdout).context("pdftotext returned invalid UTF-8")?;
+    if !extracted.ends_with('\x0c') {
+        bail!("pdftotext output has no final page separator");
+    }
+    let mut text = String::new();
+    let mut starts = Vec::new();
+    let mut has_text = false;
+    for page_text in extracted.split_terminator('\x0c') {
+        if !starts.is_empty() {
+            text.push_str("\n\x0c\n");
+        }
+        starts.push(text.len());
+        has_text |= !page_text.trim().is_empty();
+        text.push_str(page_text);
+    }
+    if !has_text {
+        eprintln!(
+            "warning: {} contains no extractable text; scanned PDFs require OCR",
+            path.display()
+        );
+    }
+    Ok(InputText {
+        text,
+        page_starts: Some(starts),
+    })
 }
 
 fn prepare_patterns(input: &InputArgs) -> Result<Vec<String>> {
@@ -153,10 +254,17 @@ fn run_search(args: SearchArgs) -> Result<()> {
     let patterns = prepare_patterns(&args.input)?;
     let refs: Vec<&[u8]> = patterns.iter().map(|p| p.as_bytes()).collect();
     if args.stream {
+        if args.input.is_pdf() {
+            bail!("--stream does not support PDF input");
+        }
         return run_stream_search(&args, &refs);
     }
-    let original = read_input(&args.input.file)?;
-    let text = PreparedText::new(&original, args.input.ignore_case, args.input.whole_word);
+    let original = read_input(&args.input)?;
+    let text = PreparedText::new(
+        &original.text,
+        args.input.ignore_case,
+        args.input.whole_word,
+    );
     let stdout = io::stdout();
     let mut output = io::BufWriter::new(stdout.lock());
     let mut count = 0usize;
@@ -176,24 +284,30 @@ fn run_search(args: SearchArgs) -> Result<()> {
                 line,
                 column,
                 context: text.context(found, args.context.unwrap_or(40)),
+                page: original.page_at(found.start),
             };
             let result = if args.json {
                 serde_json::to_writer(&mut output, &record)
                     .map_err(anyhow::Error::from)
                     .and_then(|_| writeln!(output).map_err(anyhow::Error::from))
             } else {
-                writeln!(
-                    output,
-                    "{}:{} bytes {}..{} pattern[{}]={:?} context={:?}",
-                    line,
-                    column,
-                    found.start,
-                    found.end,
-                    found.pattern_index,
-                    record.pattern,
-                    record.context
-                )
-                .map_err(anyhow::Error::from)
+                (|| -> Result<()> {
+                    if let Some(page) = record.page {
+                        write!(output, "page {page} ")?;
+                    }
+                    writeln!(
+                        output,
+                        "{}:{} bytes {}..{} pattern[{}]={:?} context={:?}",
+                        line,
+                        column,
+                        found.start,
+                        found.end,
+                        found.pattern_index,
+                        record.pattern,
+                        record.context
+                    )?;
+                    Ok(())
+                })()
             };
             if let Err(err) = result {
                 error = Some(err);
@@ -348,8 +462,12 @@ fn search_stream(
 fn run_benchmark(args: BenchmarkArgs) -> Result<()> {
     let patterns = prepare_patterns(&args.input)?;
     let refs: Vec<&[u8]> = patterns.iter().map(|p| p.as_bytes()).collect();
-    let original = read_input(&args.input.file)?;
-    let text = PreparedText::new(&original, args.input.ignore_case, args.input.whole_word);
+    let original = read_input(&args.input)?;
+    let text = PreparedText::new(
+        &original.text,
+        args.input.ignore_case,
+        args.input.whole_word,
+    );
     let algorithms: Vec<Algorithm> = if args.algorithms.is_empty() {
         Algorithm::ALL.to_vec()
     } else {
@@ -392,8 +510,8 @@ fn run_benchmark(args: BenchmarkArgs) -> Result<()> {
 fn run_info(input: InputArgs) -> Result<()> {
     let patterns = prepare_patterns(&input)?;
     let refs: Vec<&[u8]> = patterns.iter().map(|p| p.as_bytes()).collect();
-    let original = read_input(&input.file)?;
-    let text = PreparedText::new(&original, input.ignore_case, input.whole_word);
+    let original = read_input(&input)?;
+    let text = PreparedText::new(&original.text, input.ignore_case, input.whole_word);
     let sample = &text.bytes()[..text.bytes().len().min(64 * 1024)];
     let mut seen = [false; 256];
     for &byte in sample {
@@ -414,7 +532,7 @@ fn run_info(input: InputArgs) -> Result<()> {
     writeln!(
         out,
         "text bytes: {}\nsearch bytes: {}\npatterns: {}\nsample bytes: {}\ndistinct sample bytes: {}\nauto: {} ({reason})",
-        original.len(),
+        original.text.len(),
         text.bytes().len(),
         refs.len(),
         sample.len(),
